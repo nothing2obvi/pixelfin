@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 from datetime import datetime
 from urllib.parse import urlencode, urlsplit, urlunsplit, parse_qsl
@@ -11,8 +12,8 @@ from generate_html import (
 	extract_year,
 	find_image_tags,
 	get_first_user_id,
-	get_library_id,
 	get_library_items,
+	get_library_items_iter,
 	get_image_resolution,
 	get_season_primary_image_url,
 	get_series_seasons,
@@ -61,6 +62,8 @@ DEFAULT_ZIP_BASENAMES = {
 UNSUPPORTED_LIBRARY_TYPES = {"livetv", "playlists", "playlist"}
 UNSUPPORTED_LIBRARY_NAMES = {"live tv", "livetv", "playlists", "playlist"}
 JELLYFIN_TEST_TIMEOUT = (3, 8)
+LOGGER = logging.getLogger(__name__)
+GROUPED_VIEW_TYPES = {"movies": "Movie", "tvshows": "Series"}
 
 
 def _norm_library_kind(value):
@@ -134,17 +137,24 @@ def _server_user_id(server):
 	return (server or {}).get("sync_user_id") or get_first_user_id(server["url"], server["api_key"])
 
 
-def list_views(server):
-	user_id = _server_user_id(server)
+def _jellyfin_json(server, path):
 	resp = jellyfin_request(
 		requests.Session(),
 		"GET",
-		f"{server['url'].rstrip('/')}/Users/{user_id}/Views",
+		f"{server['url'].rstrip('/')}{path}",
 		server["api_key"],
 		timeout=(5, 30),
 	)
 	resp.raise_for_status()
-	views = (resp.json() or {}).get("Items", []) or []
+	return resp.json()
+
+
+def _user_views(server, user_id):
+	return _jellyfin_json(server, f"/Users/{user_id}/Views")["Items"]
+
+
+def list_views(server):
+	views = _user_views(server, _server_user_id(server))
 	result = []
 	for view in views:
 		view_id = view.get("Id")
@@ -161,6 +171,55 @@ def list_views(server):
 			}
 		)
 	return result
+
+
+def _id_key(item_id):
+	return item_id.replace("-", "").lower()
+
+
+def _grouped_library_items(server, user_id, view, library_type):
+	# Jellyfin builds these UserViews from eligible folders of the requested
+	# type (including mixed libraries). GroupingOptions is scoped to the user's
+	# accessible folders, and the unfiltered user root provides their types.
+	user_path = f"/Users/{user_id}"
+	config = _jellyfin_json(server, user_path)["Configuration"]
+	grouped = {_id_key(i) for i in config.get("GroupedFolders") or []}
+	excluded = {_id_key(i) for i in config.get("MyMediaExcludes") or []}
+	options = {_id_key(i["Id"]) for i in _jellyfin_json(server, user_path + "/GroupingOptions")}
+	candidates = (grouped & options) - excluded
+	folders = {
+		_id_key(i["Id"]): i for i in _jellyfin_json(server, user_path + "/Items")["Items"]
+		if i.get("Type") == "CollectionFolder"
+	}
+	if candidates - folders.keys():
+		raise RuntimeError("Jellyfin did not return all accessible grouped library folders.")
+	members = [
+		folder["Id"] for key, folder in folders.items()
+		if key in candidates and _norm_library_kind(folder.get("CollectionType")) in ("", "mixed", library_type)
+	]
+	if not members:
+		raise RuntimeError("No accessible member libraries were found for the grouped view.")
+
+	items = {}
+	duplicates = 0
+	for member_id in members:
+		try:
+			member_items = list(get_library_items_iter(
+				server["url"], server["api_key"], user_id, member_id, library_type,
+				recursive=True, item_type=GROUPED_VIEW_TYPES[library_type], strict=True,
+			))
+		except (requests.RequestException, ValueError, RuntimeError) as exc:
+			LOGGER.debug("Grouped member %s failed (%s)", member_id, type(exc).__name__)
+			raise RuntimeError(f"Could not list items in grouped member {member_id} ({type(exc).__name__}).") from None
+		for item in member_items:
+			key = _id_key(item["Id"])
+			if key in items:
+				duplicates += 1
+			else:
+				items[key] = item
+	LOGGER.info("Grouped Jellyfin view %s (%s): scanned %d member libraries, found %d items and skipped %d repeated IDs",
+		view["Id"], library_type, len(members), len(items), duplicates)
+	return list(items.values())
 
 
 def library_thumbnail_url(server, view):
@@ -288,11 +347,29 @@ def scan_library(conn, server, library_row, global_thresholds=None, global_high_
 	high_enabled = bool(criteria.get("high_resolution"))
 
 	user_id = _server_user_id(server)
-	library_id, library_type = get_library_id(server["url"], server["api_key"], user_id, library_row["name"])
-	if not library_id:
-		raise RuntimeError(f"Library '{library_row['name']}' not found")
-
-	items = get_library_items(server["url"], server["api_key"], user_id, library_id, library_type)
+	library_id = library_row["id"]
+	view = next((v for v in _user_views(server, user_id)
+		if v.get("Id") and _id_key(v["Id"]) == _id_key(library_id)), None)
+	if view is None:
+		raise RuntimeError(f"Library '{library_row['name']}' is no longer visible to the selected Jellyfin user. Sync libraries and try again.")
+	library_type = view.get("CollectionType") or ""
+	group_type = _norm_library_kind(library_type)
+	if view.get("Type") == "UserView" and group_type in GROUPED_VIEW_TYPES:
+		try:
+			items = _grouped_library_items(server, user_id, view, group_type)
+			if not items and conn.execute(
+				"SELECT 1 FROM media_items WHERE server_id = ? AND library_id = ? LIMIT 1",
+				(server["id"], library_id),
+			).fetchone():
+				raise RuntimeError("Jellyfin returned no media for a previously scanned grouped library.")
+		except Exception as exc:
+			# Avoid logging response bodies, URLs or credentials here.
+			LOGGER.warning("Grouped Jellyfin view %s (%s) could not be scanned (%s); keeping saved results",
+				library_id, group_type, type(exc).__name__)
+			detail = str(exc) if type(exc) is RuntimeError else f"Jellyfin request failed ({type(exc).__name__})."
+			raise RuntimeError(f"Unable to scan grouped library '{library_row['name']}': {detail} Saved scan data was kept.") from None
+	else:
+		items = get_library_items(server["url"], server["api_key"], user_id, library_id, library_type)
 	full_items = []
 	session = requests.Session()
 	session.headers.update(jellyfin_headers(server["api_key"]))
@@ -310,6 +387,13 @@ def scan_library(conn, server, library_row, global_thresholds=None, global_high_
 			full = dict(item)
 		full_items.append(full)
 
+	with conn:
+		return _replace_library_scan(conn, server, library_row, library_type, full_items, user_id,
+			scan_images, selected_images, minres, maxres, high_enabled, jellytag_bypass)
+
+
+def _replace_library_scan(conn, server, library_row, library_type, full_items, user_id,
+		scan_images, selected_images, minres, maxres, high_enabled, jellytag_bypass):
 	now = datetime.utcnow().isoformat(timespec="seconds") + "Z"
 	task_count = 0
 	conn.execute("DELETE FROM item_images WHERE server_id = ? AND item_id IN (SELECT id FROM media_items WHERE server_id = ? AND library_id = ?)", (server["id"], server["id"], library_row["id"]))
@@ -346,10 +430,19 @@ def scan_library(conn, server, library_row, global_thresholds=None, global_high_
 		if needs_attention:
 			task_count += 1
 
-		conn.execute(
+		cursor = conn.execute(
 			"""
 			INSERT INTO media_items(server_id, id, library_id, name, year, item_type, sort_name, date_added, needs_attention, details_url, raw_json, last_scanned)
 			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(server_id, id) DO UPDATE SET
+				library_id = excluded.library_id, name = excluded.name, year = excluded.year,
+				item_type = excluded.item_type, sort_name = excluded.sort_name, date_added = excluded.date_added,
+				needs_attention = excluded.needs_attention, details_url = excluded.details_url,
+				raw_json = excluded.raw_json, last_scanned = excluded.last_scanned
+			WHERE NOT EXISTS (
+				SELECT 1 FROM libraries
+				WHERE server_id = media_items.server_id AND id = media_items.library_id AND view_available = 1
+			)
 			""",
 			(
 				server["id"],
@@ -366,6 +459,11 @@ def scan_library(conn, server, library_row, global_thresholds=None, global_high_
 				now,
 			),
 		)
+		if cursor.rowcount != 1:
+			raise RuntimeError("An item is already assigned to another visible library; scan data was kept.")
+		# This also removes old artwork rows when an item moves from an
+		# unavailable member view into its newly visible grouped view.
+		conn.execute("DELETE FROM item_images WHERE server_id = ? AND item_id = ?", (server["id"], item_id))
 		for image_row in image_rows:
 			_upsert_item_image(conn, server["id"], item_id, image_row, now)
 
@@ -373,11 +471,16 @@ def scan_library(conn, server, library_row, global_thresholds=None, global_high_
 		"UPDATE libraries SET collection_type = ?, item_count = ?, task_count = ?, last_scanned = ? WHERE server_id = ? AND id = ?",
 		(library_type or library_row["collection_type"] or "", len(full_items), task_count, now, server["id"], library_row["id"]),
 	)
-	conn.commit()
 	return {"items": len(full_items), "tasks": task_count, "last_scanned": now}
 
 
 def scan_media_item(conn, server, library_row, item_id, global_thresholds=None, global_high_thresholds=None, criteria=None, jellytag_bypass=False):
+	if not conn.execute(
+		"SELECT 1 FROM media_items WHERE server_id = ? AND library_id = ? AND id = ?",
+		(server["id"], library_row["id"], item_id),
+	).fetchone():
+		raise RuntimeError("Media item is no longer in this library. Reopen the listing and try again.")
+
 	global_thresholds = normalize_thresholds(global_thresholds or {})
 	selected_images = json.loads(library_row["selected_images"] or "[]") or list(DEFAULT_SELECTED_IMAGES)
 	scan_images = list(IMAGE_TYPES_MAP.keys())

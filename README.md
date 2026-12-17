@@ -156,6 +156,8 @@ Live TV and Playlists are intentionally hidden because Pixelfin can’t work wit
 
 Pixelfin uses cached scan state so it doesn’t have to request every image from Jellyfin constantly. That keeps the app faster and helps avoid hammering Jellyfin while real clients are using it.
 
+If the selected Jellyfin user groups libraries into a single Movies or TV Shows view, Pixelfin scans that view as one library. After changing the grouping in Jellyfin, use **Sync Libraries** in Pixelfin and scan the updated view.
+
 Edits made through **Edit Images** save immediately to Jellyfin and automatically refresh that media item in the background.
 
 Changes made separately in Jellyfin don’t appear instantly. After changing artwork in Jellyfin, use one of these:
@@ -297,9 +299,18 @@ The compose file uses relative folders:
 
 - `./data:/app/data`
 - `./output:/app/output`
-- `./assets:/app/assets`
 
 `data/` stores Pixelfin settings and scan state. `output/` stores generated HTML and ZIP files.
+
+Pixelfin serves the interface assets bundled in the Docker image. If your existing Compose file or container configuration mounts a folder at `/app/assets`, remove that mount and recreate the container. An empty or outdated mount can hide the logo and stop **Edit Images** from opening. Updating the image alone does not remove the mount. Keep your `data` and `output` mounts.
+
+For a source build, recreate the container with:
+
+```bash
+docker compose -f docker-compose-build.yml up -d --build --force-recreate
+```
+
+If you use the published image with a custom Compose file, remove the same mount and run `docker compose up -d --force-recreate` instead.
 
 ## Running with docker-compose.yml
 

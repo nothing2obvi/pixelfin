@@ -7,9 +7,18 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+---
+
+## v1.1.3 - 2026-12-17
+
 #### Added
 - Added a lightweight `/health` endpoint and a Docker `HEALTHCHECK` using a localhost probe.
 - Stable GitHub Releases publish multi-architecture GHCR images with `latest`, `vX.Y.Z`, `vX.Y`, and `vX` tags. The app version label now comes from the release tag.
+
+#### Fixed
+- Docker source builds now serve bundled interface assets, so an empty host assets folder no longer breaks Edit Images. Existing deployments must remove any mount at `/app/assets` and recreate the container.
+- Scan Jellyfin's grouped Movies and TV Shows views as single libraries, using the selected user's accessible grouped folders.
+- Find nested movies and movies in collections while preserving Jellyfin's native grouping for movies with multiple versions.
 
 ---
 

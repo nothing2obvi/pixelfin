@@ -25,7 +25,9 @@ def register_image_editor(app, connect, active_server, start_scan):
         conn = connect()
         try:
             server = active_server(conn)
-            item = conn.execute('SELECT name FROM media_items WHERE server_id=? AND library_id=? AND id=?',
+            item = conn.execute('''SELECT m.name FROM media_items m
+                                JOIN libraries l ON l.server_id=m.server_id AND l.id=m.library_id
+                                WHERE m.server_id=? AND m.library_id=? AND m.id=? AND l.view_available=1''',
                                 (server['id'] if server else None, library_id, item_id)).fetchone()
             if not server or not item:
                 raise ValueError('Media item not found on the active server. Reopen the listing.')

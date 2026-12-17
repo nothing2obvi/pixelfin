@@ -381,9 +381,17 @@ def get_library_id(base_url, api_key, user_id, library_name):
 
 def get_library_items(base_url, api_key, user_id, library_id, library_type):
 	items = []
+	is_movies = (library_type or "").lower() in ("movie", "movies")
+	seen_ids = set()
 	for it in get_library_items_iter(
-		base_url, api_key, user_id, library_id, library_type, recursive=False, page_size=100
+		base_url, api_key, user_id, library_id, library_type, recursive=is_movies, page_size=100
 	):
+		if is_movies:
+			item_id = it.get("Id")
+			if item_id in seen_ids:
+				continue
+			if item_id:
+				seen_ids.add(item_id)
 		items.append(it)
 	return items
 
@@ -415,9 +423,14 @@ def get_library_items_iter(
 	library_type: str,
 	recursive: bool = False,
 	page_size: int = 100,
+	*,
+	item_type: Optional[str] = None,
+	strict: bool = False,
 ) -> Generator[dict, None, None]:
 	start_index = 0
 	lib_type_lower = (library_type or "").lower()
+	query_type = item_type or ("Movie" if lib_type_lower in ("movie", "movies") else None)
+	type_query = f"&IncludeItemTypes={query_type}&CollapseBoxSetItems=false" if query_type else ""
 
 	while True:
 		url = urljoin(
@@ -426,12 +439,17 @@ def get_library_items_iter(
 			f"?ParentId={library_id}"
 			f"&Recursive={'true' if recursive else 'false'}"
 			f"&StartIndex={start_index}"
-			f"&Limit={page_size}",
+			f"&Limit={page_size}{type_query}",
 		)
 		resp = jellyfin_request(_get_session(), "GET", url, api_key, timeout=_DEFAULT_TIMEOUT)
 		resp.raise_for_status()
 		data = resp.json()
 		page_items = data.get("Items", []) or []
+		if strict and (not isinstance(data.get("Items"), list) or any(
+			not isinstance(i, dict) or i.get("Type") != query_type or not isinstance(i.get("Id"), str) or not i["Id"]
+			for i in page_items
+		)):
+			raise RuntimeError("Jellyfin returned unexpected items for a grouped member library.")
 
 		for item in page_items:
 			type_lower = (item.get("Type") or "").lower()

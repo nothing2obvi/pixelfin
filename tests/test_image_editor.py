@@ -20,6 +20,8 @@ class EditorTests(unittest.TestCase):
         def connect():
             conn = sqlite3.connect(':memory:'); conn.row_factory = sqlite3.Row
             conn.execute('CREATE TABLE media_items(server_id, library_id, id, name)')
+            conn.execute('CREATE TABLE libraries(server_id, id, view_available)')
+            conn.execute("INSERT INTO libraries VALUES (1, 'lib', 1)")
             conn.execute("INSERT INTO media_items VALUES (1, 'lib', 'item', 'Example')")
             return conn
         app = Flask(__name__)

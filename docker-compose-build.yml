@@ -8,6 +8,5 @@ services:
       - TZ=Etc/UTC
     volumes:
       - ./output:/app/output
-      - ./assets:/app/assets
       - ./data:/app/data
     restart: unless-stopped

@@ -1660,7 +1660,7 @@ def _fresh_admin_users(server):
 
 
 def _fresh_libraries(conn, server_id, include_hidden=False):
-	sql = "SELECT * FROM libraries WHERE server_id = ?"
+	sql = "SELECT * FROM libraries WHERE server_id = ? AND view_available = 1"
 	params = [server_id]
 	if not include_hidden:
 		sql += " AND hidden = 0"
@@ -1810,8 +1810,10 @@ def _fresh_attach_image_urls(item):
 
 def _fresh_sync_libraries(conn, server):
 	views = list_views(server)
-	now = fresh_state.utc_now()
 	seen = set()
+	# Keep preferences and saved scan data when the user switches between
+	# grouped and standalone views. Only advertise the current user's views.
+	conn.execute("UPDATE libraries SET view_available = 0 WHERE server_id = ?", (server["id"],))
 	for row in conn.execute("SELECT * FROM libraries WHERE server_id = ?", (server["id"],)).fetchall():
 		if not is_supported_library(dict(row)):
 			conn.execute("DELETE FROM libraries WHERE server_id = ? AND id = ?", (server["id"], row["id"]))
@@ -1823,7 +1825,7 @@ def _fresh_sync_libraries(conn, server):
 		).fetchone()
 		if existing:
 			conn.execute(
-				"UPDATE libraries SET name = ?, collection_type = ?, thumbnail_url = ? WHERE server_id = ? AND id = ?",
+				"UPDATE libraries SET name = ?, collection_type = ?, thumbnail_url = ?, view_available = 1 WHERE server_id = ? AND id = ?",
 				(view["name"], view["collection_type"], view["thumbnail_url"], server["id"], view["id"]),
 			)
 		else:
@@ -2165,6 +2167,8 @@ def fresh_scan_library(library_id):
 		return _json_response({"status": "error", "message": "Library not found."}, 404)
 	if not is_supported_library(dict(library)):
 		return _json_response({"status": "error", "message": "This library type is not supported by Pixelfin."}, 400)
+	if not library["view_available"]:
+		return _json_response({"status": "error", "message": "Library is no longer visible. Sync libraries and try again."}, 404)
 	if library["hidden"]:
 		return _json_response({"status": "error", "message": "Hidden libraries are paused."}, 400)
 	try:
@@ -2185,6 +2189,8 @@ def fresh_library_data(library_id):
 	library = fresh_state.row_to_dict(conn.execute("SELECT * FROM libraries WHERE server_id = ? AND id = ?", (server["id"], library_id)).fetchone())
 	if not library:
 		return _json_response({"status": "error", "message": "Library not found."}, 404)
+	if not library["view_available"]:
+		return _json_response({"status": "error", "message": "Library is no longer visible. Sync libraries and reopen the listing."}, 404)
 	items = fresh_state.rows_to_dicts(conn.execute(
 		"SELECT * FROM media_items WHERE server_id = ? AND library_id = ? ORDER BY name COLLATE NOCASE",
 		(server["id"], library_id),
@@ -2210,7 +2216,7 @@ def fresh_scan_media_item(library_id, item_id):
 	if not server:
 		return _json_response({"status": "error", "message": "No active server."}, 400)
 	library = conn.execute("SELECT * FROM libraries WHERE server_id = ? AND id = ?", (server["id"], library_id)).fetchone()
-	if not library:
+	if not library or not library["view_available"]:
 		return _json_response({"status": "error", "message": "Library not found."}, 404)
 	try:
 		job_id = _fresh_start_scan_job("item", server, library_id=library_id, item_id=item_id)
@@ -2241,7 +2247,7 @@ def fresh_all_tasks():
 				libraries.sort_order AS sort_order
 			FROM media_items
 			JOIN libraries ON libraries.server_id = media_items.server_id AND libraries.id = media_items.library_id
-			WHERE media_items.server_id = ? AND libraries.hidden = 0
+			WHERE media_items.server_id = ? AND libraries.hidden = 0 AND libraries.view_available = 1
 			ORDER BY libraries.name COLLATE NOCASE, media_items.name COLLATE NOCASE
 			""",
 			(server["id"],),
