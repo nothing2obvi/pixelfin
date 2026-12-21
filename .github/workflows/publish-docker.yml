@@ -34,6 +34,14 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Protect existing stable registry tags
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.version }}
+        run: |
+          if docker buildx imagetools inspect "ghcr.io/${GITHUB_REPOSITORY}:${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "This stable version already exists. Release a new version instead."
+            exit 1
+          fi
       - name: Generate image tags and labels
         id: metadata
         uses: docker/metadata-action@v5

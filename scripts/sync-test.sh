@@ -2,7 +2,9 @@
 set -euo pipefail
 
 source_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-test_dir="$(dirname "$source_dir")/pixelfin-test"
+test_dir="${PIXELFIN_TEST_DIR:?Set PIXELFIN_TEST_DIR to an existing test checkout}"
+test_dir="$(cd "$test_dir" && pwd -P)"
+[[ "$test_dir" != "$source_dir" && "$test_dir" != "$source_dir/"* && "$source_dir" != "$test_dir/"* ]] || { echo "Test and source directories must be separate." >&2; exit 1; }
 [[ -d "$test_dir" ]] || { echo "Missing test folder: $test_dir" >&2; exit 1; }
 
 # Excluded paths are protected from deletion as well as copying.
