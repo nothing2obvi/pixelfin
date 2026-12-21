@@ -43,7 +43,7 @@ jobs:
       - id: current
         name: Check immutable development ref
         run: |
-          if docker buildx imagetools inspect "ghcr.io/${GITHUB_REPOSITORY}:develop-${GITHUB_SHA}" >/dev/null 2>&1; then
+          if docker buildx imagetools inspect "ghcr.io/${GITHUB_REPOSITORY}-development:develop-${GITHUB_SHA}" >/dev/null 2>&1; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
           fi
       - if: steps.current.outputs.exists != 'true'
@@ -54,12 +54,12 @@ jobs:
           platforms: linux/arm64,linux/amd64
           push: true
           tags: |
-            ghcr.io/${{ github.repository }}:develop-${{ github.sha }}
-            ghcr.io/${{ github.repository }}:develop
+            ghcr.io/${{ github.repository }}-development:develop-${{ github.sha }}
+            ghcr.io/${{ github.repository }}-development:develop
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=develop-${{ github.sha }}
           build-args: PIXELFIN_VERSION=develop-${{ github.sha }}
       - name: Record the development artifact
-        run: docker buildx imagetools inspect "ghcr.io/${GITHUB_REPOSITORY}:develop-${GITHUB_SHA}"
+        run: docker buildx imagetools inspect "ghcr.io/${GITHUB_REPOSITORY}-development:develop-${GITHUB_SHA}"
